@@ -19,8 +19,14 @@ import time
 
 # Project-specific imports
 from models import BaselineTransformer, ComplexTransformer
-from data import load_huggingface_dataset, create_dataloaders, get_tokenizer
-from visualize import plot_training_curves, plot_phase_preservation, plot_model_comparison
+from data import (
+    load_huggingface_dataset, create_dataloaders, get_tokenizer,
+    visualize_dataset, get_dataset_statistics
+)
+from visualize import (
+    plot_training_curves, plot_phase_preservation, plot_model_comparison,
+    visualize_model_architecture, save_model_version
+)
 
 
 def train_epoch(model, dataloader, criterion, optimizer, device, model_type="baseline"):
@@ -309,7 +315,7 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
     
     # ========================================================================
-    # Load and preprocess data
+    # Load and analyze data
     # ========================================================================
     print("\nLoading dataset...")
     # Load text samples from Hugging Face dataset
@@ -320,6 +326,24 @@ def main():
     vocab_size = len(tokenizer)  # Size of vocabulary (number of unique tokens)
     
     print(f"Vocabulary size: {vocab_size}")
+    
+    # Get and display dataset statistics
+    print("\nAnalyzing dataset...")
+    stats = get_dataset_statistics(texts, tokenizer, args.dataset, args.config)
+    
+    print(f"\nDataset Statistics:")
+    print(f"  Samples loaded: {stats['num_samples']:,}")
+    if stats['full_dataset_size']:
+        print(f"  Full dataset size: {stats['full_dataset_size']:,}")
+        print(f"  Percentage used: {stats['percentage_used']:.4f}%")
+    print(f"  Total tokens: {stats['tokens']['total']:,}")
+    print(f"  Mean tokens per sample: {stats['tokens']['mean']:.1f}")
+    print(f"  Total words: {stats['words']['total']:,}")
+    print(f"  Mean words per sample: {stats['words']['mean']:.1f}")
+    
+    # Visualize dataset
+    print("\nGenerating dataset visualizations...")
+    visualize_dataset(texts, tokenizer, args.output_dir, args.dataset, args.config)
     
     # Create data loaders: split data into train/val/test and create batches
     # DataLoader handles batching, shuffling, and parallel data loading
@@ -383,9 +407,18 @@ def main():
             'test_accuracy': test_acc         # Final test accuracy
         }
         
-        # Save model weights to disk for later use
-        torch.save(baseline_model.state_dict(), 
-                  os.path.join(args.output_dir, 'baseline_model.pt'))
+        # Save model with versioning
+        config['batch_size'] = args.batch_size  # Add batch_size to config for versioning
+        save_model_version(
+            baseline_model, "baseline", config, args.output_dir,
+            test_loss=test_loss, test_accuracy=test_acc
+        )
+        
+        # Generate architecture visualization
+        visualize_model_architecture(
+            baseline_model, "baseline", vocab_size, args.max_length, args.output_dir,
+            d_model=args.d_model, n_heads=args.n_heads, n_layers=args.n_layers
+        )
         
         print(f"\nBaseline Model - Test Loss: {test_loss:.4f}, Test Accuracy: {test_acc:.4f}")
     
@@ -420,9 +453,18 @@ def main():
             'test_accuracy': test_acc
         }
         
-        # Save model weights
-        torch.save(complex_model.state_dict(),
-                  os.path.join(args.output_dir, 'complex_model.pt'))
+        # Save model with versioning
+        config['batch_size'] = args.batch_size  # Add batch_size to config for versioning
+        save_model_version(
+            complex_model, "complex", config, args.output_dir,
+            test_loss=test_loss, test_accuracy=test_acc
+        )
+        
+        # Generate architecture visualization
+        visualize_model_architecture(
+            complex_model, "complex", vocab_size, args.max_length, args.output_dir,
+            d_model=args.d_model, n_heads=args.n_heads, n_layers=args.n_layers
+        )
         
         print(f"\nComplex Model - Test Loss: {test_loss:.4f}, Test Accuracy: {test_acc:.4f}")
     

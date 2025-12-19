@@ -2,13 +2,23 @@
 Visualization utilities for training results and model analysis.
 
 This module provides functions to plot training curves, compare models,
-and visualize phase preservation in complex-valued activations.
+visualize phase preservation in complex-valued activations, and generate
+model architecture visualizations using torchview.
 """
 
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import os
+import json
+from datetime import datetime
+
+try:
+    from torchview import draw_graph
+    TORCHVIEW_AVAILABLE = True
+except ImportError:
+    TORCHVIEW_AVAILABLE = False
+    print("Warning: torchview not available. Model architecture visualization will be skipped.")
 
 
 def plot_training_curves(results, output_dir):
@@ -67,16 +77,32 @@ def plot_training_curves(results, output_dir):
     # Plot 4: Learning Rate Schedule
     ax = axes[1, 1]
     # Ensure both models' learning rates are plotted
+    # Note: Both models use the same scheduler, so learning rates should be identical
+    baseline_plotted = False
+    complex_plotted = False
+    
     if baseline_history and 'learning_rates' in baseline_history and len(baseline_history['learning_rates']) > 0:
         baseline_lr = baseline_history['learning_rates']
         # Use appropriate epochs for baseline (in case lengths differ)
         baseline_epochs = range(1, len(baseline_lr) + 1)
-        ax.plot(baseline_epochs, baseline_lr, 'b-o', label='Baseline', linewidth=2, markersize=4)
+        ax.plot(baseline_epochs, baseline_lr, 'b-o', label='Baseline', linewidth=2, markersize=4, alpha=0.8)
+        baseline_plotted = True
+    
     if complex_history and 'learning_rates' in complex_history and len(complex_history['learning_rates']) > 0:
         complex_lr = complex_history['learning_rates']
         # Use appropriate epochs for complex (in case lengths differ)
         complex_epochs = range(1, len(complex_lr) + 1)
-        ax.plot(complex_epochs, complex_lr, 'r-s', label='Complex', linewidth=2, markersize=4)
+        ax.plot(complex_epochs, complex_lr, 'r-s', label='Complex', linewidth=2, markersize=4, alpha=0.8)
+        complex_plotted = True
+    
+    # If both are plotted and identical, add a note
+    if baseline_plotted and complex_plotted:
+        if baseline_lr == complex_lr:
+            # Add text note that they're identical (overlapping)
+            ax.text(0.02, 0.98, 'Note: Both models use identical LR schedule', 
+                   transform=ax.transAxes, fontsize=9, verticalalignment='top',
+                   bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
+    
     ax.set_xlabel('Epoch', fontsize=12)
     ax.set_ylabel('Learning Rate', fontsize=12)
     ax.set_title('Learning Rate Schedule', fontsize=14, fontweight='bold')
@@ -104,7 +130,35 @@ def plot_phase_preservation(model, dataloader, device, output_dir, num_samples=5
         output_dir: Directory to save plots
         num_samples: Number of samples to visualize
     """
-    model.eval()
+    # MPS device can have issues with certain operations, so use CPU for visualization
+    # This is safe since we're just doing inference for visualization
+    viz_device = torch.device('cpu')
+    
+    # Save original device to restore later
+    original_device = next(model.parameters()).device
+    
+    # Move model to CPU - ensure all parameters are moved
+    try:
+        model = model.cpu()  # Use .cpu() which is more explicit
+        model.eval()
+        
+        # Verify all parameters are on CPU
+        for param in model.parameters():
+            if str(param.device).startswith('mps') or param.is_cuda:
+                param.data = param.data.cpu()
+        
+        # Force synchronization to ensure all operations are complete
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        
+        # Small delay to ensure MPS operations complete
+        import time
+        time.sleep(0.1)
+        
+    except Exception as e:
+        print(f"Warning: Could not move model to CPU: {e}")
+        print("Skipping phase preservation visualization...")
+        return
     
     # Hook to capture activations
     activations = []
@@ -113,6 +167,9 @@ def plot_phase_preservation(model, dataloader, device, output_dir, num_samples=5
         if isinstance(output, tuple) and len(output) == 2:
             # Complex FFN output
             real, imag = output
+            # Ensure we're working on CPU tensors
+            real = real.cpu() if real.is_cuda or str(real.device).startswith('mps') else real
+            imag = imag.cpu() if imag.is_cuda or str(imag.device).startswith('mps') else imag
             magnitude = torch.sqrt(real**2 + imag**2 + 1e-8)
             phase = torch.atan2(imag, real)
             activations.append({
@@ -130,17 +187,41 @@ def plot_phase_preservation(model, dataloader, device, output_dir, num_samples=5
     
     # Forward pass on a few samples
     sample_count = 0
-    with torch.no_grad():
-        for input_seq, target_seq in dataloader:
-            if sample_count >= num_samples:
-                break
-            input_seq = input_seq.to(device)
-            _ = model(input_seq)
-            sample_count += 1
+    try:
+        with torch.no_grad():
+            for input_seq, target_seq in dataloader:
+                if sample_count >= num_samples:
+                    break
+                # Move to CPU explicitly - ensure no MPS tensors
+                input_seq = input_seq.cpu()
+                # Double-check device
+                if str(input_seq.device).startswith('mps'):
+                    input_seq = input_seq.cpu()
+                
+                _ = model(input_seq)
+                sample_count += 1
+    except Exception as e:
+        print(f"Error during forward pass for phase visualization: {e}")
+        print("Skipping phase preservation visualization...")
+        # Remove hooks before returning
+        for hook in hooks:
+            hook.remove()
+        # Try to restore model to original device
+        try:
+            model = model.to(original_device)
+        except:
+            pass
+        return
     
     # Remove hooks
     for hook in hooks:
         hook.remove()
+    
+    # Restore model to original device
+    try:
+        model = model.to(original_device)
+    except Exception as e:
+        print(f"Warning: Could not restore model to original device: {e}")
     
     if not activations:
         print("No complex activations found to visualize.")
@@ -253,4 +334,193 @@ def plot_model_comparison(results, output_dir):
     plt.savefig(os.path.join(output_dir, 'model_comparison.png'), dpi=300, bbox_inches='tight')
     print(f"Saved model comparison to {os.path.join(output_dir, 'model_comparison.png')}")
     plt.close()
+
+
+def visualize_model_architecture(model, model_type, vocab_size, max_seq_len, output_dir, 
+                                 d_model=128, n_heads=4, n_layers=3):
+    """
+    Visualize model architecture using torchview.
+    
+    Generates a graph visualization of the model architecture showing
+    the network structure, layers, and connections.
+    
+    Args:
+        model: The model to visualize
+        model_type: String identifier ("baseline" or "complex")
+        vocab_size: Vocabulary size (for input shape)
+        max_seq_len: Maximum sequence length (for input shape)
+        output_dir: Directory to save visualization
+        d_model: Model dimension
+        n_heads: Number of attention heads
+        n_layers: Number of transformer layers
+    """
+    if not TORCHVIEW_AVAILABLE:
+        print(f"Warning: torchview not available. Skipping architecture visualization for {model_type} model.")
+        return
+    
+    try:
+        print(f"\nGenerating architecture visualization for {model_type} model...")
+        
+        # Move model to CPU for visualization (torchview works better on CPU)
+        # Save original device to restore later if needed
+        original_device = next(model.parameters()).device
+        model_cpu = model.cpu()
+        
+        # Create a dummy input to trace through the model
+        # Shape: (batch_size, seq_len) - token IDs
+        batch_size = 1
+        seq_len = min(32, max_seq_len)  # Use smaller seq_len for visualization
+        
+        # Create input tensor with token IDs (on CPU)
+        dummy_input = torch.randint(0, vocab_size, (batch_size, seq_len))
+        
+        # Generate model graph
+        # expand_nested=True shows nested modules (e.g., inside TransformerBlock)
+        try:
+            model_graph = draw_graph(
+                model_cpu,
+                input_size=(batch_size, seq_len),
+                expand_nested=True,
+                save_graph=True,
+                filename=f'{model_type}_model_architecture',
+                directory=output_dir,
+                graph_name=f'{model_type.upper()} Transformer Architecture'
+            )
+            
+            print(f"Saved {model_type} model architecture to {os.path.join(output_dir, f'{model_type}_model_architecture.gv.png')}")
+            
+            # Also save as PDF if possible
+            try:
+                model_graph.visual_graph.render(
+                    filename=f'{model_type}_model_architecture',
+                    directory=output_dir,
+                    format='pdf',
+                    cleanup=True
+                )
+                print(f"Saved {model_type} model architecture PDF to {os.path.join(output_dir, f'{model_type}_model_architecture.pdf')}")
+            except Exception as e:
+                print(f"Note: PDF export not available ({e}). PNG saved instead.")
+        
+        except Exception as e:
+            # Try with input_data instead of input_size if input_size fails
+            try:
+                print(f"Trying alternative visualization method...")
+                model_graph = draw_graph(
+                    model_cpu,
+                    input_data=dummy_input,
+                    expand_nested=True,
+                    save_graph=True,
+                    filename=f'{model_type}_model_architecture',
+                    directory=output_dir,
+                    graph_name=f'{model_type.upper()} Transformer Architecture'
+                )
+                print(f"Saved {model_type} model architecture to {os.path.join(output_dir, f'{model_type}_model_architecture.gv.png')}")
+            except Exception as e2:
+                raise e2  # Re-raise if both methods fail
+        
+        # Restore model to original device
+        model.to(original_device)
+        
+    except Exception as e:
+        print(f"Error generating architecture visualization for {model_type} model: {e}")
+        print("This is often due to torchview/torchgraph compatibility issues.")
+        print("Continuing without architecture visualization...")
+        # Restore model to original device if it was moved
+        try:
+            if 'original_device' in locals():
+                model.to(original_device)
+        except:
+            pass
+
+
+def create_model_version_info(model, model_type, config, test_loss=None, test_accuracy=None):
+    """
+    Create version information for a trained model.
+    
+    This includes model architecture, hyperparameters, training config,
+    and performance metrics. Useful for tracking model versions and
+    comparing different runs.
+    
+    Args:
+        model: The trained model
+        model_type: String identifier ("baseline" or "complex")
+        config: Training configuration dictionary
+        test_loss: Final test loss (optional)
+        test_accuracy: Final test accuracy (optional)
+    
+    Returns:
+        Dictionary containing model version information
+    """
+    # Count model parameters
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    
+    # Get model architecture info
+    model_info = {
+        'model_type': model_type,
+        'version': '1.0.0',  # Model version
+        'created_at': datetime.now().isoformat(),
+        'architecture': {
+            'type': model.__class__.__name__,
+            'd_model': config.get('d_model', 'unknown'),
+            'n_heads': config.get('n_heads', 'unknown'),
+            'n_layers': config.get('n_layers', 'unknown'),
+            'vocab_size': config.get('vocab_size', 'unknown'),
+            'max_seq_len': config.get('max_length', 'unknown'),
+        },
+        'parameters': {
+            'total': total_params,
+            'trainable': trainable_params,
+            'non_trainable': total_params - trainable_params,
+        },
+        'training_config': {
+            'epochs': config.get('epochs', 'unknown'),
+            'learning_rate': config.get('learning_rate', 'unknown'),
+            'weight_decay': config.get('weight_decay', 'unknown'),
+            'batch_size': config.get('batch_size', 'unknown'),
+        },
+        'performance': {
+            'test_loss': test_loss,
+            'test_accuracy': test_accuracy,
+        },
+        'pytorch_version': torch.__version__,
+    }
+    
+    return model_info
+
+
+def save_model_version(model, model_type, config, output_dir, test_loss=None, test_accuracy=None):
+    """
+    Save model with version information.
+    
+    Saves both the model weights and a JSON file containing version metadata.
+    This allows tracking of model versions, hyperparameters, and performance.
+    
+    Args:
+        model: The trained model
+        model_type: String identifier ("baseline" or "complex")
+        config: Training configuration dictionary
+        output_dir: Directory to save model and metadata
+        test_loss: Final test loss (optional)
+        test_accuracy: Final test accuracy (optional)
+    
+    Returns:
+        Path to saved model file
+    """
+    # Create version info
+    version_info = create_model_version_info(model, model_type, config, test_loss, test_accuracy)
+    
+    # Save model weights
+    model_path = os.path.join(output_dir, f'{model_type}_model.pt')
+    torch.save(model.state_dict(), model_path)
+    
+    # Save version metadata
+    version_path = os.path.join(output_dir, f'{model_type}_model_version.json')
+    with open(version_path, 'w') as f:
+        json.dump(version_info, f, indent=2)
+    
+    print(f"Saved {model_type} model to {model_path}")
+    print(f"Saved {model_type} model version info to {version_path}")
+    
+    return model_path, version_path
 
