@@ -1,0 +1,498 @@
+"""
+Training script for complex-valued activation transformer.
+
+This script trains both baseline and complex models and compares their performance.
+"""
+
+# ============================================================================
+# Imports
+# ============================================================================
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader
+import argparse
+import os
+import json
+from tqdm import tqdm
+import time
+
+# Project-specific imports
+from models import BaselineTransformer, ComplexTransformer
+from data import load_huggingface_dataset, create_dataloaders, get_tokenizer
+from visualize import plot_training_curves, plot_phase_preservation, plot_model_comparison
+
+
+def train_epoch(model, dataloader, criterion, optimizer, device, model_type="baseline"):
+    """
+    Train the model for one epoch.
+    
+    This function iterates through all batches in the dataloader, performs
+    forward and backward passes, and updates model parameters.
+    
+    Args:
+        model: The model to train (BaselineTransformer or ComplexTransformer)
+        dataloader: DataLoader containing training batches
+        criterion: Loss function (CrossEntropyLoss)
+        optimizer: Optimizer for parameter updates
+        device: Device to run on (cpu, cuda, or mps)
+        model_type: String identifier for logging ("baseline" or "complex")
+    
+    Returns:
+        Average training loss for the epoch
+    """
+    # Set model to training mode (enables dropout, batch norm updates, etc.)
+    model.train()
+    total_loss = 0
+    num_batches = 0
+    
+    # Iterate through all batches in the training set
+    for input_seq, target_seq in tqdm(dataloader, desc=f"Training {model_type}"):
+        # Move data to the appropriate device (GPU/MPS/CPU)
+        input_seq = input_seq.to(device)
+        target_seq = target_seq.to(device)
+        
+        # Zero out gradients from previous iteration
+        # Important: gradients accumulate, so we need to reset them
+        optimizer.zero_grad()
+        
+        # Forward pass: compute model predictions
+        # Input shape: (batch_size, seq_len)
+        # Output shape: (batch_size, seq_len, vocab_size)
+        logits = model(input_seq)
+        
+        # Reshape for cross-entropy loss
+        # CrossEntropyLoss expects: (N, C) for logits and (N,) for targets
+        # where N = batch_size * seq_len, C = vocab_size
+        logits = logits.view(-1, logits.size(-1))  # Flatten sequence dimension
+        targets = target_seq.contiguous().view(-1)  # Flatten to 1D
+        
+        # Compute loss
+        loss = criterion(logits, targets)
+        
+        # Backward pass: compute gradients
+        loss.backward()
+        
+        # Gradient clipping: prevent exploding gradients
+        # Clips gradients to have max norm of 1.0
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        
+        # Update model parameters using computed gradients
+        optimizer.step()
+        
+        # Accumulate loss for averaging
+        total_loss += loss.item()
+        num_batches += 1
+    
+    # Return average loss across all batches
+    return total_loss / num_batches
+
+
+def evaluate(model, dataloader, criterion, device, model_type="baseline"):
+    """
+    Evaluate the model on validation or test set.
+    
+    This function runs inference (no gradient computation) and computes
+    both loss and accuracy metrics.
+    
+    Args:
+        model: The model to evaluate
+        dataloader: DataLoader containing validation/test batches
+        criterion: Loss function
+        device: Device to run on
+        model_type: String identifier for logging
+    
+    Returns:
+        Tuple of (average_loss, accuracy)
+    """
+    # Set model to evaluation mode (disables dropout, uses running stats for batch norm)
+    model.eval()
+    total_loss = 0
+    num_batches = 0
+    correct = 0
+    total_tokens = 0
+    
+    # Disable gradient computation for efficiency during evaluation
+    with torch.no_grad():
+        for input_seq, target_seq in tqdm(dataloader, desc=f"Evaluating {model_type}"):
+            # Move data to device
+            input_seq = input_seq.to(device)
+            target_seq = target_seq.to(device)
+            
+            # Forward pass (no gradients computed)
+            logits = model(input_seq)
+            
+            # Reshape for loss computation (same as in training)
+            logits = logits.view(-1, logits.size(-1))
+            targets = target_seq.contiguous().view(-1)
+            
+            # Compute loss
+            loss = criterion(logits, targets)
+            total_loss += loss.item()
+            num_batches += 1
+            
+            # Calculate accuracy: compare predicted tokens to ground truth
+            # argmax gives the index of the highest probability token
+            predictions = logits.argmax(dim=-1)
+            correct += (predictions == targets).sum().item()
+            total_tokens += targets.numel()
+    
+    # Compute average metrics
+    avg_loss = total_loss / num_batches
+    accuracy = correct / total_tokens if total_tokens > 0 else 0.0
+    
+    return avg_loss, accuracy
+
+
+def train_model(model, train_loader, val_loader, model_type, config, device):
+    """
+    Complete training pipeline for a single model.
+    
+    This function handles the full training process including:
+    - Setting up optimizer and learning rate scheduler
+    - Training for multiple epochs
+    - Validation after each epoch
+    - Saving the best model based on validation loss
+    - Tracking training history
+    
+    Args:
+        model: Model to train
+        train_loader: DataLoader for training data
+        val_loader: DataLoader for validation data
+        model_type: String identifier ("baseline" or "complex")
+        config: Dictionary containing training hyperparameters
+        device: Device to run on
+    
+    Returns:
+        Tuple of (trained_model, training_history_dict)
+    """
+    print(f"\n{'='*60}")
+    print(f"Training {model_type.upper()} Model")
+    print(f"{'='*60}")
+    
+    # ========================================================================
+    # Setup: Loss function, optimizer, and learning rate scheduler
+    # ========================================================================
+    # CrossEntropyLoss for language modeling (next token prediction)
+    # ignore_index=-100 ignores padding tokens in loss computation
+    criterion = nn.CrossEntropyLoss(ignore_index=-100)
+    
+    # AdamW optimizer: Adam with decoupled weight decay
+    # weight_decay provides L2 regularization
+    optimizer = optim.AdamW(
+        model.parameters(), 
+        lr=config['learning_rate'], 
+        weight_decay=config['weight_decay']
+    )
+    
+    # Cosine annealing scheduler: gradually decreases learning rate
+    # T_max is the number of epochs for one complete cosine cycle
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config['epochs'])
+    
+    # ========================================================================
+    # Initialize tracking variables
+    # ========================================================================
+    history = {
+        'train_loss': [],      # Training loss per epoch
+        'val_loss': [],        # Validation loss per epoch
+        'val_accuracy': [],    # Validation accuracy per epoch
+        'learning_rates': []   # Learning rate per epoch
+    }
+    
+    # Track best model based on validation loss
+    best_val_loss = float('inf')
+    best_model_state = None
+    
+    # ========================================================================
+    # Training loop: iterate through epochs
+    # ========================================================================
+    for epoch in range(config['epochs']):
+        print(f"\nEpoch {epoch + 1}/{config['epochs']}")
+        
+        # Train for one epoch
+        train_loss = train_epoch(model, train_loader, criterion, optimizer, device, model_type)
+        
+        # Evaluate on validation set
+        val_loss, val_acc = evaluate(model, val_loader, criterion, device, model_type)
+        
+        # Update learning rate according to scheduler
+        scheduler.step()
+        current_lr = optimizer.param_groups[0]['lr']
+        
+        # Record metrics for this epoch
+        history['train_loss'].append(train_loss)
+        history['val_loss'].append(val_loss)
+        history['val_accuracy'].append(val_acc)
+        history['learning_rates'].append(current_lr)
+        
+        # Print progress
+        print(f"Train Loss: {train_loss:.4f} | Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f} | LR: {current_lr:.6f}")
+        
+        # Save best model: keep track of model with lowest validation loss
+        # This helps prevent overfitting by using the best generalization model
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            best_model_state = model.state_dict().copy()
+    
+    # ========================================================================
+    # Load best model: restore weights from epoch with best validation loss
+    # ========================================================================
+    if best_model_state is not None:
+        model.load_state_dict(best_model_state)
+    
+    return model, history
+
+
+def main():
+    """
+    Main training function.
+    
+    Orchestrates the complete training pipeline:
+    1. Parse command-line arguments
+    2. Setup device (CPU/GPU/MPS)
+    3. Load and preprocess data
+    4. Train baseline model (if not skipped)
+    5. Train complex model (if not skipped)
+    6. Save results and generate visualizations
+    """
+    # ========================================================================
+    # Parse command-line arguments
+    # ========================================================================
+    parser = argparse.ArgumentParser(description='Train Complex-Valued Activation Transformer')
+    
+    # Dataset arguments
+    parser.add_argument('--dataset', type=str, default='wikitext', help='Hugging Face dataset name')
+    parser.add_argument('--config', type=str, default='wikitext-2-raw-v1', help='Dataset config')
+    parser.add_argument('--max_samples', type=int, default=1000, help='Max samples to load')
+    
+    # Training hyperparameters
+    parser.add_argument('--batch_size', type=int, default=16, help='Batch size')
+    parser.add_argument('--max_length', type=int, default=128, help='Max sequence length')
+    parser.add_argument('--epochs', type=int, default=5, help='Number of epochs')
+    parser.add_argument('--lr', type=float, default=1e-4, help='Learning rate')
+    parser.add_argument('--weight_decay', type=float, default=1e-5, help='Weight decay')
+    
+    # Model architecture arguments
+    parser.add_argument('--d_model', type=int, default=128, help='Model dimension')
+    parser.add_argument('--n_heads', type=int, default=4, help='Number of attention heads')
+    parser.add_argument('--n_layers', type=int, default=3, help='Number of transformer layers')
+    
+    # System arguments
+    parser.add_argument('--device', type=str, default='auto', help='Device (auto, cpu, cuda, mps)')
+    parser.add_argument('--output_dir', type=str, default='./outputs', help='Output directory')
+    
+    # Model selection (for testing individual models)
+    parser.add_argument('--skip_baseline', action='store_true', help='Skip baseline model training')
+    parser.add_argument('--skip_complex', action='store_true', help='Skip complex model training')
+    
+    args = parser.parse_args()
+    
+    # ========================================================================
+    # Device selection: automatically detect best available device
+    # ========================================================================
+    if args.device == 'auto':
+        # Priority: MPS (Apple Silicon) > CUDA (NVIDIA GPU) > CPU
+        if torch.backends.mps.is_available():
+            device = torch.device('mps')  # Apple Silicon GPU
+        elif torch.cuda.is_available():
+            device = torch.device('cuda')  # NVIDIA GPU
+        else:
+            device = torch.device('cpu')   # CPU fallback
+    else:
+        device = torch.device(args.device)
+    
+    print(f"Using device: {device}")
+    
+    # ========================================================================
+    # Setup output directory for saving results
+    # ========================================================================
+    os.makedirs(args.output_dir, exist_ok=True)
+    
+    # ========================================================================
+    # Load and preprocess data
+    # ========================================================================
+    print("\nLoading dataset...")
+    # Load text samples from Hugging Face dataset
+    texts = load_huggingface_dataset(args.dataset, args.config, max_samples=args.max_samples)
+    
+    # Get tokenizer (converts text to token IDs)
+    tokenizer = get_tokenizer()
+    vocab_size = len(tokenizer)  # Size of vocabulary (number of unique tokens)
+    
+    print(f"Vocabulary size: {vocab_size}")
+    
+    # Create data loaders: split data into train/val/test and create batches
+    # DataLoader handles batching, shuffling, and parallel data loading
+    train_loader, val_loader, test_loader = create_dataloaders(
+        texts, tokenizer, args.batch_size, args.max_length
+    )
+    
+    # ========================================================================
+    # Create training configuration dictionary
+    # ========================================================================
+    config = {
+        'epochs': args.epochs,
+        'learning_rate': args.lr,
+        'weight_decay': args.weight_decay,
+        'd_model': args.d_model,
+        'n_heads': args.n_heads,
+        'n_layers': args.n_layers,
+        'vocab_size': vocab_size,
+        'max_length': args.max_length
+    }
+    
+    # Save configuration to file for reproducibility
+    with open(os.path.join(args.output_dir, 'config.json'), 'w') as f:
+        json.dump(config, f, indent=2)
+    
+    # ========================================================================
+    # Initialize results dictionary and model variable
+    # ========================================================================
+    results = {}
+    complex_model = None  # Initialize for later use in visualization
+    
+    # ========================================================================
+    # Train Baseline Model (Standard Transformer with GELU)
+    # ========================================================================
+    if not args.skip_baseline:
+        # Initialize baseline transformer model
+        # This is the standard transformer with GELU activation in FFN
+        baseline_model = BaselineTransformer(
+            vocab_size=vocab_size,
+            d_model=args.d_model,
+            n_heads=args.n_heads,
+            n_layers=args.n_layers,
+            max_seq_len=args.max_length
+        ).to(device)
+        
+        # Train the baseline model
+        # Returns trained model and training history (losses, accuracies, etc.)
+        baseline_model, baseline_history = train_model(
+            baseline_model, train_loader, val_loader, "baseline", config, device
+        )
+        
+        # Evaluate on test set (unseen data)
+        # This gives final performance metrics
+        test_loss, test_acc = evaluate(baseline_model, test_loader, 
+                                      nn.CrossEntropyLoss(ignore_index=-100), device, "baseline")
+        
+        # Store results for comparison and visualization
+        results['baseline'] = {
+            'history': baseline_history,      # Training curves data
+            'test_loss': test_loss,           # Final test loss
+            'test_accuracy': test_acc         # Final test accuracy
+        }
+        
+        # Save model weights to disk for later use
+        torch.save(baseline_model.state_dict(), 
+                  os.path.join(args.output_dir, 'baseline_model.pt'))
+        
+        print(f"\nBaseline Model - Test Loss: {test_loss:.4f}, Test Accuracy: {test_acc:.4f}")
+    
+    # ========================================================================
+    # Train Complex Model (Transformer with modReLU activation)
+    # ========================================================================
+    if not args.skip_complex:
+        # Initialize complex transformer model
+        # This model uses modReLU activation in feed-forward layers
+        # which preserves phase information in complex-valued operations
+        complex_model = ComplexTransformer(
+            vocab_size=vocab_size,
+            d_model=args.d_model,
+            n_heads=args.n_heads,
+            n_layers=args.n_layers,
+            max_seq_len=args.max_length
+        ).to(device)
+        
+        # Train the complex model
+        complex_model, complex_history = train_model(
+            complex_model, train_loader, val_loader, "complex", config, device
+        )
+        
+        # Evaluate on test set
+        test_loss, test_acc = evaluate(complex_model, test_loader,
+                                      nn.CrossEntropyLoss(ignore_index=-100), device, "complex")
+        
+        # Store results
+        results['complex'] = {
+            'history': complex_history,
+            'test_loss': test_loss,
+            'test_accuracy': test_acc
+        }
+        
+        # Save model weights
+        torch.save(complex_model.state_dict(),
+                  os.path.join(args.output_dir, 'complex_model.pt'))
+        
+        print(f"\nComplex Model - Test Loss: {test_loss:.4f}, Test Accuracy: {test_acc:.4f}")
+    
+    # ========================================================================
+    # Save results to JSON file
+    # ========================================================================
+    # Convert results to JSON-serializable format and save
+    # This allows easy analysis and comparison later
+    with open(os.path.join(args.output_dir, 'results.json'), 'w') as f:
+        json_results = {}
+        for model_type, data in results.items():
+            json_results[model_type] = {
+                'test_loss': data['test_loss'],
+                'test_accuracy': data['test_accuracy'],
+                'history': {
+                    'train_loss': data['history']['train_loss'],
+                    'val_loss': data['history']['val_loss'],
+                    'val_accuracy': data['history']['val_accuracy'],
+                    'learning_rates': data['history']['learning_rates']
+                }
+            }
+        json.dump(json_results, f, indent=2)
+    
+    # ========================================================================
+    # Generate visualizations
+    # ========================================================================
+    print("\nGenerating visualizations...")
+    
+    # If both models were trained, create comparison plots
+    if 'baseline' in results and 'complex' in results:
+        # Plot training curves comparing both models
+        plot_training_curves(results, args.output_dir)
+        
+        # Plot side-by-side comparison of final metrics
+        plot_model_comparison(results, args.output_dir)
+        
+        # Plot phase preservation analysis (complex model only)
+        if complex_model is not None:
+            plot_phase_preservation(complex_model, test_loader, device, args.output_dir)
+    
+    # If only one model was trained, still create available plots
+    elif 'baseline' in results or 'complex' in results:
+        plot_training_curves(results, args.output_dir)
+        
+        # Phase preservation only makes sense for complex model
+        if 'complex' in results and complex_model is not None:
+            plot_phase_preservation(complex_model, test_loader, device, args.output_dir)
+    
+    print(f"\nTraining complete! Results saved to {args.output_dir}")
+
+
+# ============================================================================
+# Entry point: run training when script is executed directly
+# ============================================================================
+if __name__ == '__main__':
+    import warnings
+    
+    # Suppress multiprocessing cleanup warnings
+    # These are harmless errors that occur on macOS during Python shutdown
+    # when using libraries that use multiprocessing (like datasets)
+    warnings.filterwarnings('ignore', category=RuntimeWarning, module='multiprocess')
+    
+    try:
+        # Run main training function
+        main()
+    except KeyboardInterrupt:
+        # Handle user interruption gracefully
+        print("\nTraining interrupted by user.")
+    except Exception as e:
+        # Print error and re-raise for debugging
+        print(f"\nError during training: {e}")
+        raise
+
