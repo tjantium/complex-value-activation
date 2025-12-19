@@ -112,7 +112,7 @@ After training, check the `outputs/` directory for results. Example outputs from
 
 ### 1. Training Curves
 
-![Training Curves](outputs/training_curves.png)
+![Training Curves](docs/examples/training_curves.png)
 
 Shows four plots:
 - **Training Loss**: How loss decreases during training
@@ -126,7 +126,7 @@ Shows four plots:
 
 ### 2. Phase Preservation
 
-![Phase Preservation](outputs/phase_preservation.png)
+![Phase Preservation](docs/examples/phase_preservation.png)
 
 Visualizes how the complex model preserves phase:
 - **Magnitude Distribution**: Shows ReLU-like activation on magnitudes
@@ -141,7 +141,7 @@ Visualizes how the complex model preserves phase:
 
 ### 3. Model Comparison
 
-![Model Comparison](outputs/model_comparison.png)
+![Model Comparison](docs/examples/model_comparison.png)
 
 Bar charts comparing:
 - Test loss (lower is better)
@@ -149,9 +149,9 @@ Bar charts comparing:
 
 ### 4. Model Architecture Visualizations
 
-- ![Baseline Architecture](outputs/baseline_model_architecture.png) **Baseline Model Architecture**: Graph visualization showing the complete baseline transformer architecture, layer connections, and data flow through the network.
+- ![Baseline Architecture](docs/examples/baseline_model_architecture.png) **Baseline Model Architecture**: Graph visualization showing the complete baseline transformer architecture, layer connections, and data flow through the network.
 
-- ![Complex Architecture](outputs/complex_model_architecture.png) **Complex Model Architecture**: Graph visualization showing the complete complex transformer architecture with modReLU activations.
+- ![Complex Architecture](docs/examples/complex_model_architecture.png) **Complex Model Architecture**: Graph visualization showing the complete complex transformer architecture with modReLU activations.
 
 ### 5. Results JSON (`results.json`)
 

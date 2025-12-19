@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+docs/examples/*.pt filter=lfs diff=lfs merge=lfs -text
+docs/examples/*.pth filter=lfs diff=lfs merge=lfs -text

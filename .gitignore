@@ -26,7 +26,7 @@ wheels/
 # PyTorch
 *.pt
 *.pth
-# Exception: allow model weights in docs/examples for documentation
+# Exception: allow model weights in docs/examples for documentation (tracked by Git LFS)
 !docs/examples/*.pt
 !docs/examples/*.pth
 

@@ -46,10 +46,10 @@ git push
 
 2. **Large Files**: These are ~100MB total. If using GitHub, ensure your repository can handle this size.
 
-3. **Git LFS (Optional)**: For very large repositories, consider using Git LFS for model weights:
+3. **Git LFS (Recommended)**: Model weights are tracked with Git LFS to handle files over 50MB. This is already set up:
    ```bash
+   # Already configured - model weights in docs/examples/ are tracked by LFS
    git lfs track "docs/examples/*.pt"
-   git add .gitattributes
    ```
 
 4. **Alternative**: If you prefer not to commit model weights, you can:
