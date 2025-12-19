@@ -87,17 +87,20 @@ class ComplexFFN(nn.Module):
         super().__init__()
         # First layer: expand from d_model to d_model * 4
         # We need separate weights for real and imaginary parts
-        self.linear1_real = nn.Linear(d_model, d_model * 4)  # Real part weights
-        self.linear1_imag = nn.Linear(d_model, d_model * 4)    # Imaginary part weights
+        d_half = d_model // 2
+        self.linear1_real = nn.Linear(d_half, d_half * n_heads)  # Real part weights
+        self.linear1_imag = nn.Linear(d_half, d_half * n_heads)    # Imaginary part weights
         
-        # Second layer: contract from d_model * 4 back to d_model
-        self.linear2_real = nn.Linear(d_model * 4, d_model)
-        self.linear2_imag = nn.Linear(d_model * 4, d_model)
-        
+        # # Second layer: contract from d_model * 4 back to d_model
+        # self.linear2_real = nn.Linear(d_model * 4, d_model)
+        # self.linear2_imag = nn.Linear(d_model * 4, d_model)
+        self.linear2 = nn.Linear(d_model * n_heads, d_model)
         # Complex activation function
-        self.modrelu = modReLU()
+        # self.modrelu = modReLU()
+        self.activation = nn.GELU()
 
-    def forward(self, real, imag):
+
+    def forward(self, x):
         """
         Forward pass through complex feed-forward network.
         
@@ -112,6 +115,12 @@ class ComplexFFN(nn.Module):
         Returns:
             Tuple of (output_real, output_imag)
         """
+        # imag = x.imag
+        # real = x.real
+        d_half = x.shape[-1] // 2
+        print(f"x.shape: {x.shape}")
+        real = x[..., :d_half]      # First half = real part
+        imag = x[..., d_half:]  
         # ====================================================================
         # First complex linear transformation
         # ====================================================================
@@ -125,17 +134,19 @@ class ComplexFFN(nn.Module):
         # ====================================================================
         # Apply complex activation (modReLU)
         # ====================================================================
-        # This preserves phase while applying ReLU to magnitude
-        out_real, out_imag = self.modrelu(out_real, out_imag)
+        # # This preserves phase while applying ReLU to magnitude
+        # out_real, out_imag = self.modrelu(out_real, out_imag)
 
-        # ====================================================================
-        # Second complex linear transformation
-        # ====================================================================
-        # Same complex multiplication pattern as first layer
-        final_real = self.linear2_real(out_real) - self.linear2_imag(out_imag)
-        final_imag = self.linear2_real(out_imag) + self.linear2_imag(out_real)
-        
-        return final_real, final_imag
+        # conact the real and imag part
+        out = torch.cat([out_real, out_imag], dim=-1) # dim is back to normal size
+    
+        # just the gelu of the out
+        out = self.activation(out)
+
+        # apply the out to the linear2
+        out = self.linear2(out)
+
+        return out
 
 
 class BaselineFFN(nn.Module):
@@ -557,3 +568,47 @@ class BaselineTransformer(nn.Module):
         
         return logits
 
+
+
+class ComplexFeedForward(nn.Module):
+    """
+    Complex-valued feed-forward network.
+    
+    This implements a two-layer feed-forward network with complex-valued operations.
+    Instead of standard real-valued matrix multiplication, we approximate complex
+    matrix multiplication using separate real and imaginary weight matrices.
+    
+    Architecture: Linear -> modReLU -> Linear
+    (similar to standard FFN: Linear -> GELU -> Linear)
+    """
+    def __init__(self, d_model):
+        super().__init__()
+        # self.linear1_real = nn.Linear(d_model, d_model*4)
+        # self.linear1_imag = nn.Linear(d_model, d_model*4)
+        # self.linear2_real = nn.Linear(d_model*4, d_model)
+        # self.linear2_imag = nn.Linear(d_model*4, d_model)
+        # self.modrelu = modReLU()
+        # Initialize 256x256 complex 2D tensor
+        # Using Xavier/Glorot initialization for complex weights
+        weight_real = torch.randn(256, 256) * math.sqrt(2.0 / (256 + 256))
+        weight_imag = torch.randn(256, 256) * math.sqrt(2.0 / (256 + 256))
+        self.weight = nn.Parameter(torch.complex(weight_real, weight_imag))
+
+    def forward(self, x):
+        w_r = self.weight.real
+        w_i = self.weight.imag
+        x_r = x.real
+        x_i = x.imag
+        out_r = torch.matmul(w_r, x_r) - torch.matmul(w_i, x_i)
+        out_i = torch.matmul(w_r, x_i) + torch.matmul(w_i, x_r)
+        return torch.complex(out_r, out_i)
+
+    def activation(self, x):
+        # take the magnitude of the complex number
+        magnitude = torch.sqrt(x.real**2 + x.imag**2)
+        # we should consider the real part and then relu
+        out_r = F.relu(x.real)
+        out_i = 0
+        return torch.complex(out_r, out_i)
+    
+               
