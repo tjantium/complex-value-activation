@@ -26,12 +26,19 @@ wheels/
 # PyTorch
 *.pt
 *.pth
+# Exception: allow model weights in docs/examples for documentation
+!docs/examples/*.pt
+!docs/examples/*.pth
 
 # Outputs
 outputs/
 *.png
 *.jpg
 *.pdf
+# Exception: allow example outputs in docs for documentation
+!docs/examples/*.png
+!docs/examples/*.jpg
+!docs/examples/*.pdf
 
 # Jupyter
 .ipynb_checkpoints/

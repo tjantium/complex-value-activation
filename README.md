@@ -108,7 +108,7 @@ python train.py \
 
 ## 📊 Understanding the Results
 
-After training, check the `outputs/` directory for:
+After training, check the `outputs/` directory for results. Example outputs from a baseline run are also available in [`docs/examples/`](docs/examples/) for reference.
 
 ### 1. Training Curves
 
@@ -284,20 +284,19 @@ complex-value-activation/
 ├── test_models.py     # Test suite
 ├── requirements.txt   # Dependencies
 ├── README.md          # This file
-└── outputs/           # Generated outputs (created after training)
+├── docs/              # Documentation and example outputs
+│   ├── README.md      # Documentation guide
+│   └── examples/      # Example outputs from baseline run
+│       ├── *.png      # Example visualizations
+│       ├── *.json     # Example configs and results
+│       └── *.pt       # Example trained models (one-time commit)
+└── outputs/           # Generated outputs (created after training, gitignored)
     ├── config.json
     ├── results.json
-    ├── dataset_statistics.png      # Dataset analysis
-    ├── dataset_statistics.json     # Dataset stats (JSON)
+    ├── dataset_statistics.png
     ├── baseline_model.pt
-    ├── baseline_model_version.json
-    ├── baseline_model_architecture.gv.png
     ├── complex_model.pt
-    ├── complex_model_version.json
-    ├── complex_model_architecture.gv.png
-    ├── training_curves.png
-    ├── phase_preservation.png
-    └── model_comparison.png
+    └── ...            # Other training outputs
 ```
 
 ## 🔍 Technical Details
