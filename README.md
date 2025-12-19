@@ -110,7 +110,9 @@ python train.py \
 
 After training, check the `outputs/` directory for:
 
-### 1. Training Curves (`training_curves.png`)
+### 1. Training Curves
+
+![Training Curves](outputs/training_curves.png)
 
 Shows four plots:
 - **Training Loss**: How loss decreases during training
@@ -122,7 +124,9 @@ Shows four plots:
 - Lower validation loss for complex model suggests better generalization
 - Faster convergence indicates better learning dynamics
 
-### 2. Phase Preservation (`phase_preservation.png`)
+### 2. Phase Preservation
+
+![Phase Preservation](outputs/phase_preservation.png)
 
 Visualizes how the complex model preserves phase:
 - **Magnitude Distribution**: Shows ReLU-like activation on magnitudes
@@ -135,7 +139,9 @@ Visualizes how the complex model preserves phase:
 - Magnitude should show ReLU-like distribution
 - Complex plane should show rotational structure
 
-### 3. Model Comparison (`model_comparison.png`)
+### 3. Model Comparison
+
+![Model Comparison](outputs/model_comparison.png)
 
 Bar charts comparing:
 - Test loss (lower is better)
@@ -143,7 +149,9 @@ Bar charts comparing:
 
 ### 4. Model Architecture Visualizations
 
-- `baseline_model_architecture.png` / `complex_model_architecture.png`: Graph visualizations showing the complete model architecture, layer connections, and data flow through the network.
+- ![Baseline Architecture](outputs/baseline_model_architecture.png) **Baseline Model Architecture**: Graph visualization showing the complete baseline transformer architecture, layer connections, and data flow through the network.
+
+- ![Complex Architecture](outputs/complex_model_architecture.png) **Complex Model Architecture**: Graph visualization showing the complete complex transformer architecture with modReLU activations.
 
 ### 5. Results JSON (`results.json`)
 
@@ -376,7 +384,7 @@ python train.py --device cpu
 
 ### Datasets
 
-- **WikiText Dataset**: Merity, S., Xiong, C., Bradbury, J., & Socher, R. (2016). Pointer Sentinel Mixture Models. *arXiv preprint arXiv:1609.07843*. Available at: https://github.com/pytorch/examples/tree/main/word_language_model/data/wikitext
+- **WikiText Dataset**: Merity, S., Xiong, C., Bradbury, J., & Socher, R. (2016). Pointer Sentinel Mixture Models. *arXiv preprint arXiv:1609.07843*. Available at: https://github.com/pytorch/examples/tree/main/word_language_model/data/wikitext-2
 
 ### Papers
 
