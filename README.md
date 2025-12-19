@@ -110,6 +110,21 @@ python train.py \
 
 After training, check the `outputs/` directory for results. Example outputs from a baseline run are also available in [`docs/examples/`](docs/examples/) for reference.
 
+### 0. Dataset Statistics
+
+![Dataset Statistics](docs/examples/dataset_statistics.png)
+
+Shows information about the dataset used:
+- **Token Count Distribution**: Histogram of tokens per sample
+- **Word Count Distribution**: Histogram of words per sample
+- **Character Count Distribution**: Histogram of characters per sample
+- **Dataset Info**: Total samples, tokens, words, and percentage of full dataset used
+
+**What to look for**:
+- Understand the scale of data being used
+- See if you're using a small subset (default: 1,000 samples) or the full dataset
+- Check token/word distributions to understand sequence lengths
+
 ### 1. Training Curves
 
 ![Training Curves](docs/examples/training_curves.png)
@@ -149,9 +164,13 @@ Bar charts comparing:
 
 ### 4. Model Architecture Visualizations
 
-- ![Baseline Architecture](docs/examples/baseline_model_architecture.png) **Baseline Model Architecture**: Graph visualization showing the complete baseline transformer architecture, layer connections, and data flow through the network.
+![Baseline Architecture](docs/examples/baseline_model_architecture.png)
 
-- ![Complex Architecture](docs/examples/complex_model_architecture.png) **Complex Model Architecture**: Graph visualization showing the complete complex transformer architecture with modReLU activations.
+**Baseline Model Architecture**: Graph visualization showing the complete baseline transformer architecture, layer connections, and data flow through the network.
+
+![Complex Architecture](docs/examples/complex_model_architecture.png)
+
+**Complex Model Architecture**: Graph visualization showing the complete complex transformer architecture with modReLU activations.
 
 ### 5. Results JSON (`results.json`)
 
