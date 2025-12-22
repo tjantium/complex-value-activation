@@ -48,6 +48,13 @@ class TextDataset(Dataset):
         input_seq = input_ids[:-1]
         target_seq = input_ids[1:]
         
+        # Replace padding tokens in target with -100 (ignored by loss and accuracy)
+        # This ensures padding tokens don't inflate accuracy metrics
+        pad_token_id = self.tokenizer.pad_token_id
+        if pad_token_id is not None:
+            target_seq = target_seq.clone()
+            target_seq[target_seq == pad_token_id] = -100
+        
         return input_seq, target_seq
 
 

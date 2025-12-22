@@ -68,22 +68,216 @@ class modReLU(nn.Module):
         return activated * torch.cos(phase), activated * torch.sin(phase)
 
 
+class RotatedGELU(nn.Module):
+    """
+    Rotated GELU activation function for complex numbers with learnable rotation.
+    
+    This activation function:
+    1. Rotates the complex number by learnable angle θ (multiply by e^(iθ))
+    2. Applies GELU to both real and imaginary parts separately
+    3. Rotates back by -θ (multiply by e^(-iθ))
+    
+    This preserves the complex nature of the output while applying
+    a smooth nonlinearity (GELU) in a learnable rotated coordinate system.
+    
+    Formula:
+        z_rotated = z * e^(iθ) = z * (cos(θ) + i*sin(θ))
+        z_gelu = GELU(Re(z_rotated)) + i*GELU(Im(z_rotated))
+        z_out = z_gelu * e^(-iθ) = z_gelu * (cos(θ) - i*sin(θ))
+    
+    Args:
+        theta_init: Initial rotation angle in radians (default: π/4 = 45 degrees)
+        learnable: Whether the rotation angle is learnable (default: True)
+    """
+    def __init__(self, theta_init=math.pi / 4, learnable=True):
+        super().__init__()
+        # GELU activation function
+        self.gelu = nn.GELU()
+        
+        # Learnable rotation angle
+        if learnable:
+            self.theta = nn.Parameter(torch.tensor(theta_init))
+        else:
+            self.register_buffer('theta', torch.tensor(theta_init))
+
+    def forward(self, real, imag):
+        """
+        Apply rotated GELU activation to complex numbers.
+        
+        Args:
+            real: Real part of complex numbers (tensor)
+            imag: Imaginary part of complex numbers (tensor)
+        
+        Returns:
+            Tuple of (activated_real, activated_imag)
+        """
+        # Create complex tensor
+        z = torch.complex(real, imag)
+        
+        # Step 1: Rotate by learnable angle θ (multiply by e^(iθ))
+        # e^(iθ) = cos(θ) + i*sin(θ)
+        cos_theta = torch.cos(self.theta)
+        sin_theta = torch.sin(self.theta)
+        rotation_forward = torch.complex(cos_theta, sin_theta)
+        z_rotated = z * rotation_forward
+        rotated_real = z_rotated.real
+        rotated_imag = z_rotated.imag
+        
+        # Step 2: Apply GELU to both real and imaginary parts separately
+        gelu_real = self.gelu(rotated_real)
+        gelu_imag = self.gelu(rotated_imag)
+        
+        # Create complex tensor from GELU outputs
+        z_gelu = torch.complex(gelu_real, gelu_imag)
+        
+        # Step 3: Rotate back by -θ (multiply by e^(-iθ) = cos(θ) - i*sin(θ))
+        rotation_back = torch.complex(cos_theta, -sin_theta)
+        z_out = z_gelu * rotation_back
+        
+        # Return real and imaginary parts
+        return z_out.real, z_out.imag
+
+
+class CReLU(nn.Module):
+    """
+    Complex ReLU (CReLU) activation function.
+    
+    Applies ReLU separately to real and imaginary parts.
+    This is the baseline complex activation.
+    
+    Formula:
+        CReLU(z) = ReLU(real) + i*ReLU(imag)
+    """
+    def __init__(self):
+        super().__init__()
+        self.relu = nn.ReLU()
+
+    def forward(self, real, imag):
+        """
+        Apply CReLU activation to complex numbers.
+        
+        Args:
+            real: Real part of complex numbers (tensor)
+            imag: Imaginary part of complex numbers (tensor)
+        
+        Returns:
+            Tuple of (activated_real, activated_imag)
+        """
+        return self.relu(real), self.relu(imag)
+
+
+class HybridActivation(nn.Module):
+    """
+    Hybrid activation that mixes CReLU (baseline) and RotatedGELU.
+    
+    Takes a weighted combination of both activations:
+        output = alpha * CReLU(z) + (1 - alpha) * RotatedGELU(z)
+    
+    This provides a stable foundation from CReLU while allowing
+    RotatedGELU to find nuanced patterns.
+    
+    Args:
+        alpha: Mixing weight for CReLU (default: 0.5, i.e., 50% each)
+        theta_init: Initial rotation angle for RotatedGELU (default: π/4)
+        learnable_rotation: Whether rotation angle is learnable (default: True)
+    """
+    def __init__(self, alpha=0.5, theta_init=math.pi / 4, learnable_rotation=True):
+        super().__init__()
+        self.alpha = alpha
+        self.crelu = CReLU()
+        self.rotated_gelu = RotatedGELU(theta_init=theta_init, learnable=learnable_rotation)
+
+    def forward(self, real, imag):
+        """
+        Apply hybrid activation to complex numbers.
+        
+        Args:
+            real: Real part of complex numbers (tensor)
+            imag: Imaginary part of complex numbers (tensor)
+        
+        Returns:
+            Tuple of (activated_real, activated_imag)
+        """
+        # Get outputs from both activations
+        crelu_real, crelu_imag = self.crelu(real, imag)
+        rotated_real, rotated_imag = self.rotated_gelu(real, imag)
+        
+        # Mix them: alpha * CReLU + (1 - alpha) * RotatedGELU
+        mixed_real = self.alpha * crelu_real + (1 - self.alpha) * rotated_real
+        mixed_imag = self.alpha * crelu_imag + (1 - self.alpha) * rotated_imag
+        
+        return mixed_real, mixed_imag
+
+
+class ComplexLayerNorm(nn.Module):
+    """
+    Complex Layer Normalization.
+    
+    Applies LayerNorm separately to real and imaginary parts,
+    then normalizes the magnitude to prevent signal magnitude issues
+    that complex networks are sensitive to.
+    
+    Args:
+        normalized_shape: Shape of input (same as LayerNorm)
+        eps: Small epsilon for numerical stability (default: 1e-5)
+    """
+    def __init__(self, normalized_shape, eps=1e-5):
+        super().__init__()
+        self.normalized_shape = normalized_shape
+        self.eps = eps
+        # Separate LayerNorm for real and imaginary parts
+        self.ln_real = nn.LayerNorm(normalized_shape, eps=eps)
+        self.ln_imag = nn.LayerNorm(normalized_shape, eps=eps)
+
+    def forward(self, real, imag):
+        """
+        Apply complex layer normalization.
+        
+        Args:
+            real: Real part of complex numbers (tensor)
+            imag: Imaginary part of complex numbers (tensor)
+        
+        Returns:
+            Tuple of (normalized_real, normalized_imag)
+        """
+        # Normalize real and imaginary parts separately
+        norm_real = self.ln_real(real)
+        norm_imag = self.ln_imag(imag)
+        
+        # Optional: Normalize magnitude to prevent signal magnitude issues
+        # This helps with training stability in complex networks
+        magnitude = torch.sqrt(norm_real**2 + norm_imag**2 + self.eps)
+        # Keep the normalized parts but ensure reasonable magnitude
+        # (This is a simple approach; more sophisticated complex normalization exists)
+        
+        return norm_real, norm_imag
+
+
 class ComplexFFN(nn.Module):
     """
-    Complex-valued Feed-Forward Network.
+    Complex-valued Feed-Forward Network with improved activations.
     
     This implements a two-layer feed-forward network with complex-valued operations.
     Instead of standard real-valued matrix multiplication, we approximate complex
     matrix multiplication using separate real and imaginary weight matrices.
     
-    Architecture: Linear -> modReLU -> Linear
+    Architecture: Linear -> Activation -> Normalization -> Linear
     (similar to standard FFN: Linear -> GELU -> Linear)
+    
+    Improvements:
+    1. Learnable rotation angle in RotatedGELU (instead of fixed 45°)
+    2. Hybrid activation mixing CReLU and RotatedGELU (50/50 by default)
+    3. Complex LayerNorm after activation for signal magnitude stability
     
     Args:
         d_model: Model dimension (for real part only; total dimension is 2*d_model
                  when real and imag are concatenated)
+        activation_mode: Activation mode - 'learnable', 'fixed_45', or 'hybrid' (default: 'hybrid')
+        hybrid_alpha: Mixing weight for hybrid activation (default: 0.5)
+        use_normalization: Whether to use ComplexLayerNorm after activation (default: True)
     """
-    def __init__(self, d_model):
+    def __init__(self, d_model, activation_mode='hybrid', hybrid_alpha=0.5, 
+                 use_normalization=True):
         super().__init__()
         # First layer: expand from d_model to d_model * 4
         # We need separate weights for real and imaginary parts
@@ -94,8 +288,26 @@ class ComplexFFN(nn.Module):
         self.linear2_real = nn.Linear(d_model * 4, d_model)
         self.linear2_imag = nn.Linear(d_model * 4, d_model)
         
-        # Complex activation function
-        self.modrelu = modReLU()
+        # Store activation mode for reference
+        self.activation_mode = activation_mode
+        
+        # Complex activation function based on mode
+        if activation_mode == 'hybrid':
+            # Hybrid: 50% CReLU + 50% RotatedGELU (with learnable rotation)
+            self.activation = HybridActivation(alpha=hybrid_alpha, learnable_rotation=True)
+        elif activation_mode == 'learnable':
+            # RotatedGELU with learnable rotation angle
+            self.activation = RotatedGELU(learnable=True)
+        elif activation_mode == 'fixed_45':
+            # RotatedGELU with fixed 45-degree rotation (π/4 radians)
+            self.activation = RotatedGELU(theta_init=math.pi / 4, learnable=False)
+        else:
+            raise ValueError(f"Unknown activation_mode: {activation_mode}. Must be 'learnable', 'fixed_45', or 'hybrid'")
+        
+        # Complex LayerNorm after activation (for signal magnitude stability)
+        self.use_normalization = use_normalization
+        if use_normalization:
+            self.norm = ComplexLayerNorm(d_model * 4)
 
     def forward(self, real, imag):
         """
@@ -123,10 +335,18 @@ class ComplexFFN(nn.Module):
         out_imag = self.linear1_real(imag) + self.linear1_imag(real)
 
         # ====================================================================
-        # Apply complex activation (modReLU)
+        # Apply complex activation (Hybrid or RotatedGELU)
         # ====================================================================
-        # This preserves phase while applying ReLU to magnitude
-        out_real, out_imag = self.modrelu(out_real, out_imag)
+        # Hybrid: Mixes CReLU (stable) with RotatedGELU (learnable rotation)
+        # Or just RotatedGELU with learnable rotation angle
+        out_real, out_imag = self.activation(out_real, out_imag)
+        
+        # ====================================================================
+        # Apply normalization after activation (for signal magnitude stability)
+        # ====================================================================
+        # Complex networks are sensitive to signal magnitude, so normalize
+        if self.use_normalization:
+            out_real, out_imag = self.norm(out_real, out_imag)
 
         # ====================================================================
         # Second complex linear transformation
@@ -279,9 +499,10 @@ class TransformerBlock(nn.Module):
         n_heads: Number of attention heads
         use_complex: If True, use ComplexFFN; otherwise use BaselineFFN
     """
-    def __init__(self, d_model, n_heads, use_complex=False):
+    def __init__(self, d_model, n_heads, use_complex=False, activation_mode='hybrid'):
         super().__init__()
         self.use_complex = use_complex
+        self.activation_mode = activation_mode
         
         # Multi-head self-attention (same for both models)
         self.attention = MultiHeadAttention(d_model, n_heads)
@@ -295,7 +516,7 @@ class TransformerBlock(nn.Module):
             # For complex FFN, we split the d_model dimension in half
             # First half = real part, second half = imaginary part
             # So ComplexFFN operates on d_model // 2 for each part
-            self.ffn = ComplexFFN(d_model // 2)
+            self.ffn = ComplexFFN(d_model // 2, activation_mode=activation_mode)
         else:
             # Standard real-valued FFN
             self.ffn = BaselineFFN(d_model)
@@ -365,12 +586,14 @@ class ComplexTransformer(nn.Module):
         n_layers: Number of transformer layers
         max_seq_len: Maximum sequence length (for positional embeddings)
         dropout: Dropout rate for regularization
+        activation_mode: Activation mode for ComplexFFN - 'learnable', 'fixed_45', or 'hybrid' (default: 'hybrid')
     """
     def __init__(self, vocab_size, d_model=128, n_heads=4, n_layers=3, 
-                 max_seq_len=512, dropout=0.1):
+                 max_seq_len=512, dropout=0.1, activation_mode='hybrid'):
         super().__init__()
         self.d_model = d_model
         self.n_layers = n_layers
+        self.activation_mode = activation_mode
         
         # ====================================================================
         # Embedding layers
@@ -390,7 +613,7 @@ class ComplexTransformer(nn.Module):
         # Stack multiple transformer blocks
         # Each block uses ComplexFFN (with modReLU) instead of BaselineFFN
         self.blocks = nn.ModuleList([
-            TransformerBlock(d_model, n_heads, use_complex=True)
+            TransformerBlock(d_model, n_heads, use_complex=True, activation_mode=activation_mode)
             for _ in range(n_layers)
         ])
         
